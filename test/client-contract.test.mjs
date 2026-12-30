@@ -11,9 +11,10 @@ globalThis.window = {
 await import(`../client.js?test=${Date.now()}`)
 const client = moduleDefinition.factory(() => ({
   createElement() {},
-  cloneElement() {},
-  Fragment: Symbol('Fragment'),
-  useSyncExternalStore() {},
+	cloneElement() {},
+	Fragment: Symbol('Fragment'),
+	memo(component) { return component },
+	useSyncExternalStore() {},
 }))
 
 function cssText() {
@@ -53,7 +54,7 @@ test('header buttons remain real buttons wired to navigation and dismissal', () 
 })
 
 test('highlight refresh is scoped to the located message with bounded work', () => {
-  assert.match(source, /const MAX_HIGHLIGHT_RANGES = 400/)
+  assert.match(source, /const MAX_HIGHLIGHT_RANGES = 120/)
   assert.match(source, /this\.observer\.observe\(node, \{ childList: true, subtree: true, characterData: true \}\)/)
   assert.doesNotMatch(source, /ResizeObserver|geometryObserver|handleResize/)
   assert.doesNotMatch(source, /this\.observer\.observe\(root/)
@@ -95,12 +96,22 @@ test('scroll settlement owns its timer before exposing cancellation', () => {
 })
 
 test('positioning centers the keyword through nested scroll containers and retries layout growth', () => {
-  assert.match(source, /scrollToKeyword\(active, node, behavior\)/)
+  assert.match(source, /scrollToKeyword\(active, node\)/)
   assert.match(source, /for \(const scroller of scrollers\)/)
   assert.match(source, /element\.scrollHeight > element\.clientHeight \+ 4/)
   assert.match(source, /scroller\.scrollTop \+ delta/)
   assert.match(source, /\[120, 320, 650, 1050, 1550, 2200\]/)
   assert.match(source, /const cancelSettle = \(\) => \{ cleanupSettle\(\) \}/)
+  assert.match(source, /stableChecks >= 2/)
+  assert.doesNotMatch(source, /behavior: 'smooth'/)
+})
+
+test('locator only addresses question and answer fields and builds ranges once per selection', () => {
+  assert.match(source, /const SEARCHABLE_FIELDS = new Set\(\['prompt', 'response'\]\)/)
+  assert.match(source, /SEARCHABLE_FIELDS\.has\(match\.field\)/)
+  assert.match(source, /const ranges = selectedRanges/)
+  assert.doesNotMatch(source, /revealContent|closedDisclosureWithin|data-variant="think"|data-disclosure-row/)
+  assert.doesNotMatch(source, /revealTimers[^\n]*scrollIntoView|behavior: reduceMotion/)
 })
 
 test('hot replacement retires a previous generation and snapshot reads do not touch retired contexts', () => {

@@ -13,6 +13,42 @@ const REMOTE_METHOD_DESCRIPTOR = '@deepseek-ai/dsh-typert-protocol/remote-method
 const SERVICE_KEY = 'sessionSearchEnhanced'
 const MAX_QUERY_CHARS = 500
 const MAX_MATCHES = 100
+/** Only the user's questions and the assistant's answers stay searchable. */
+const SEARCHABLE_FIELDS = Object.freeze(['prompt', 'response'])
+
+/**
+ * Restrict DSH's shared full-text search to questions and answers. The
+ * built-in sidebar and this plugin's locator both go through this service, so
+ * thinking blocks, tool calls, tool results and title-index hits never reach
+ * either surface. Restores the original methods when the plugin unloads.
+ */
+export function restrictSessionSearch(search) {
+  if (search === null || typeof search !== 'object') return () => {}
+  if (typeof search.stream !== 'function' || typeof search.searchSession !== 'function') return () => {}
+  const hadOwnStream = Object.prototype.hasOwnProperty.call(search, 'stream')
+  const hadOwnWithin = Object.prototype.hasOwnProperty.call(search, 'searchSession')
+  const previousStream = search.stream
+  const previousWithin = search.searchSession
+  const fields = [...SEARCHABLE_FIELDS]
+  const wrappedStream = function stream(query, options) {
+    return previousStream.call(this, { ...query, fields: [...fields] }, options)
+  }
+  const wrappedWithin = function searchSession(query, options) {
+    return previousWithin.call(this, { ...query, fields: [...fields] }, options)
+  }
+  search.stream = wrappedStream
+  search.searchSession = wrappedWithin
+  return () => {
+    if (search.stream === wrappedStream) {
+      if (hadOwnStream) search.stream = previousStream
+      else delete search.stream
+    }
+    if (search.searchSession === wrappedWithin) {
+      if (hadOwnWithin) search.searchSession = previousWithin
+      else delete search.searchSession
+    }
+  }
+}
 
 /** Validate and normalize the unary locate request sent by the Client half. */
 function readRequest(request) {
@@ -143,5 +179,9 @@ Object.defineProperty(SessionSearchEnhancedService.prototype, REMOTE_METHOD_DESC
 export const inject = ['sessionSearch']
 
 export function apply(ctx) {
+  const search = ctx.get('sessionSearch')
+  if (search !== undefined) {
+    ctx.effect(() => restrictSessionSearch(search), 'session-search-enhanced: limit search to questions and answers')
+  }
   ctx.provide(SERVICE_KEY, new SessionSearchEnhancedService(ctx))
 }

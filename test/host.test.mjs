@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict'
 import test from 'node:test'
-import { SessionSearchEnhancedService } from '../index.js'
+import { SessionSearchEnhancedService, restrictSessionSearch } from '../index.js'
 
 const REMOTE_METHOD_DESCRIPTOR = '@deepseek-ai/dsh-typert-protocol/remote-methods'
 
@@ -18,6 +18,35 @@ test('advertises a source-mode Remote binding for locate', () => {
   assert.equal(descriptor.value.version, 1)
   assert.deepEqual(descriptor.value.methods, [{ method: 'locate', invocation: { kind: 'direct' } }])
   assert.equal(typeof service.locate, 'function')
+})
+
+test('restricts shared content search to prompts and responses and restores on unload', async () => {
+  class FakeSearch {
+    constructor() { this.calls = [] }
+    stream(query, options) {
+      this.calls.push({ method: 'stream', query, options })
+      return 'stream-result'
+    }
+    async searchSession(query, options) {
+      this.calls.push({ method: 'searchSession', query, options })
+      return 'within-result'
+    }
+  }
+  const search = new FakeSearch()
+  const restore = restrictSessionSearch(search)
+  const signal = new AbortController().signal
+  assert.equal(search.stream({ query: 'alpha', fields: ['thinking', 'tool-result'], limit: 7 }, { signal }), 'stream-result')
+  assert.equal(await search.searchSession({ sessionId: 's', query: 'alpha', fields: ['title'], limit: 9 }, { signal }), 'within-result')
+  assert.deepEqual(search.calls, [
+    { method: 'stream', query: { query: 'alpha', fields: ['prompt', 'response'], limit: 7 }, options: { signal } },
+    { method: 'searchSession', query: { sessionId: 's', query: 'alpha', fields: ['prompt', 'response'], limit: 9 }, options: { signal } },
+  ])
+  restore()
+  assert.equal(Object.prototype.hasOwnProperty.call(search, 'stream'), false)
+  assert.equal(Object.prototype.hasOwnProperty.call(search, 'searchSession'), false)
+  search.stream({ query: 'beta', fields: ['thinking'] }, {})
+  assert.deepEqual(search.calls.at(-1).query.fields, ['thinking'])
+  assert.equal(restrictSessionSearch(null)(), undefined)
 })
 
 test('resolves the clicked query to event-addressed matches through sessionSearch', async () => {

@@ -5,7 +5,7 @@ window.__ModuleLoader__.load({
     const h = React.createElement
     const NS = 'sessionSearchEnhanced'
     const HIGHLIGHT_NAME = 'session-search-enhanced-match'
-    const MAX_HIGHLIGHT_RANGES = 400
+    const MAX_HIGHLIGHT_RANGES = 120
     const INSTANCE_CLEANUP = Symbol.for('dsh.session-search-enhanced.cleanup')
 
     const zh = {
@@ -226,7 +226,7 @@ window.__ModuleLoader__.load({
       ])
     }
 
-    function StatusChip({ t }) {
+    const StatusChip = React.memo(function StatusChip({ t }) {
       const state = React.useSyncExternalStore(ui.subscribe, ui.snapshot, ui.snapshot)
       const style = h('style', { key: 'style' }, CSS_TEXT)
       if (state.phase === 'idle') return style
@@ -284,7 +284,7 @@ window.__ModuleLoader__.load({
       }, ...children.map(child => child.key === 'label'
         ? React.cloneElement(child, { role: 'status', 'aria-live': 'polite', 'aria-atomic': true })
         : child)))
-    }
+    })
 
     const sleep = (ms, signal) => new Promise((resolve, reject) => {
       if (signal?.aborted) { reject(signal.reason ?? new Error('aborted')); return }
@@ -358,10 +358,8 @@ window.__ModuleLoader__.load({
     const FIELD_NODE_KINDS = {
       prompt: ['user', 'steering', 'question-reply'],
       response: ['assistant-step'],
-      thinking: ['assistant-step'],
-      'tool-call': ['tool-call'],
-      'tool-result': ['tool-call'],
     }
+    const SEARCHABLE_FIELDS = new Set(['prompt', 'response'])
 
     /** Create DOM Ranges for every keyword occurrence in visible text under one container. */
     function rangesIn(root, terms) {
@@ -590,11 +588,9 @@ window.__ModuleLoader__.load({
           if (token !== this.token) return
           if (!response || typeof response !== 'object') throw new Error('invalid locate response')
           const matches = Array.isArray(response.matches) ? response.matches : []
-          const navigable = matches.filter(match => match.field !== 'title' && typeof match.seq === 'number')
+          const navigable = matches.filter(match => SEARCHABLE_FIELDS.has(match.field) && typeof match.seq === 'number')
           if (navigable.length === 0) {
-            if (matches.some(match => match.field === 'title')) {
-              this.store.set({ phase: 'titleOnly', sessionId, query })
-            } else if (response.status === 'unavailable') {
+            if (response.status === 'unavailable') {
               this.store.set({ phase: 'unavailable', sessionId, query })
             } else if (response.status === 'failed' || response.status === 'invalid') {
               this.store.set({ phase: 'error', sessionId, query })
@@ -664,16 +660,15 @@ window.__ModuleLoader__.load({
         nodes = nodes.filter(node => !node.closest('[data-slot="sidebar.right"], [role="tooltip"], [inert], [aria-hidden="true"]'))
         if (nodes.length === 0) return []
 
-        const prefersReasoning = field === 'thinking'
         const prefersResponse = field === 'response'
         const score = (node) => {
           const part = node.getAttribute('data-chat-group-part')
           let value = 0
           if (isShown(node)) value += 100
-          if (prefersReasoning && (part === 'reasoning' || node.querySelector('[data-variant="think"]'))) value += 40
           if (prefersResponse && part === 'response') value += 40
-          if (prefersResponse && part === 'reasoning') value -= 30
-          value += Math.min(50, Math.floor((node.getBoundingClientRect().width * node.getBoundingClientRect().height) / 2000))
+          if (prefersResponse && part === 'reasoning') value -= 40
+          const rect = node.getBoundingClientRect()
+          value += Math.min(50, Math.floor((rect.width * rect.height) / 2000))
           return value
         }
         return nodes.sort((a, b) => score(b) - score(a))
@@ -718,47 +713,6 @@ window.__ModuleLoader__.load({
         }
       }
 
-      closedDisclosureWithin(node, field) {
-        let scopes = []
-        if (field === 'thinking') scopes = [...node.querySelectorAll('[data-variant="think"]')]
-        else if (field === 'tool-call' || field === 'tool-result') {
-          scopes = [...node.querySelectorAll('[data-tool], [data-disclosure-row][aria-expanded="false"]')]
-          // ToolRow's disclosure is normally the root row inside [data-tool]; include it.
-          if (node.matches('[data-tool]')) scopes.unshift(node)
-        } else return null
-        for (const scope of scopes) {
-          const row = scope.matches?.('[data-disclosure-row][aria-expanded="false"]')
-            ? scope
-            : scope.querySelector?.('[data-disclosure-row][aria-expanded="false"]')
-          if (row && isShown(row)) return row
-        }
-        return null
-      }
-
-      async revealContent(node, field, terms, signal) {
-        for (let attempt = 0; attempt < 12; attempt += 1) {
-          if (signal.aborted) throw signal.reason ?? new Error('aborted')
-          const visibleRanges = rangesIn(node, terms)
-          const wanted = field === 'thinking' || field === 'tool-call' || field === 'tool-result'
-          if (visibleRanges.length > 0) return visibleRanges
-          const row = this.closedDisclosureWithin(node, field)
-          if (!row) {
-            if (wanted) {
-              // The inner content can mount one asynchronous frame after the ancestor opened.
-              await nextFrame()
-              await nextFrame()
-              if (rangesIn(node, terms).length > 0) return rangesIn(node, terms)
-            }
-            return visibleRanges
-          }
-          row.click()
-          await nextFrame()
-          await nextFrame()
-          await sleep(60, signal)
-        }
-        return rangesIn(node, terms)
-      }
-
       attachObserver(node) {
         this.observer?.disconnect()
         this.observer = null
@@ -800,14 +754,14 @@ window.__ModuleLoader__.load({
        * the outer transcript after late layout growth, which produced jumps
        * that left the highlight below the fold.
        */
-      scrollToKeyword(active, node, behavior) {
+      scrollToKeyword(active, node) {
         const range = (active.ranges ?? []).find(candidate => candidate.startContainer.isConnected
           && candidate.getBoundingClientRect().height > 0)
         const inline = range?.startContainer
         const keywordElement = inline?.nodeType === Node.ELEMENT_NODE ? inline : inline?.parentElement
         if (!range || !keywordElement) {
-          node.scrollIntoView({ block: 'center', inline: 'nearest', behavior: behavior === 'smooth' ? 'smooth' : 'auto' })
-          return
+          node.scrollIntoView({ block: 'center', inline: 'nearest', behavior: 'auto' })
+          return false
         }
         const scrollers = []
         for (let element = keywordElement; element; element = element.parentElement) {
@@ -816,11 +770,12 @@ window.__ModuleLoader__.load({
             && /(auto|scroll|overlay)/.test(style.overflowY)) scrollers.push(element)
         }
         if (scrollers.length === 0) {
-          keywordElement.scrollIntoView({ block: 'center', inline: 'nearest', behavior: behavior === 'smooth' ? 'smooth' : 'auto' })
-          return
+          keywordElement.scrollIntoView({ block: 'center', inline: 'nearest', behavior: 'auto' })
+          return false
         }
         // Innermost first: moving a capped process body changes the range's
         // viewport position before the outer transcript position is computed.
+        let adjusted = false
         for (const scroller of scrollers) {
           const rect = range.getBoundingClientRect()
           if (!(rect.height > 0)) continue
@@ -829,9 +784,12 @@ window.__ModuleLoader__.load({
           if (Math.abs(delta) <= 4) continue
           const next = Math.max(0, Math.min(scroller.scrollHeight - scroller.clientHeight, scroller.scrollTop + delta))
           if (Math.abs(next - scroller.scrollTop) <= 1) continue
-          if (behavior === 'smooth') scroller.scrollTo({ top: next, behavior: 'smooth' })
-          else scroller.scrollTop = next
+          // Instant writes avoid layering a smooth animation under DSH's own
+          // follow state; short centered checks below handle late layout growth.
+          scroller.scrollTop = next
+          adjusted = true
         }
+        return adjusted
       }
 
       async showMatch(token, active, index, signal) {
@@ -865,12 +823,10 @@ window.__ModuleLoader__.load({
         for (const candidate of candidates.slice(0, 6)) {
           await this.revealAncestors(candidate, signal)
           if (token !== this.token) return
-          const ranges = await this.revealContent(candidate, match.field, active.terms, signal)
-          if (token !== this.token) return
+          const ranges = rangesIn(candidate, active.terms)
           if (ranges.length > selectedRanges.length && isShown(candidate)) {
             selectedNode = candidate
             selectedRanges = ranges
-            // Prefer the first field-appropriate candidate that actually exposes search text.
             break
           }
           if (candidates.length === 1) {
@@ -885,11 +841,9 @@ window.__ModuleLoader__.load({
           return
         }
 
-        // A few frames let the disclosure and scrolling layout settle before placing the highlight.
-        await nextFrame()
-        await nextFrame()
-        if (token !== this.token) return
-        const ranges = selectedRanges.length > 0 ? rangesIn(selectedNode, active.terms) : []
+        // Reuse the ranges already built for the selected message. Recomputing
+        // after two frames tripled the DOM walk on every next/previous click.
+        const ranges = selectedRanges
         if (ranges.length > 0 && typeof Highlight !== 'undefined' && CSS?.highlights) {
           CSS.highlights.set(HIGHLIGHT_NAME, new Highlight(...ranges))
         }
@@ -901,10 +855,7 @@ window.__ModuleLoader__.load({
           index, total: active.matches.length, occurrences: ranges.length,
         })
 
-        const reduceMotion = typeof matchMedia === 'function' && matchMedia('(prefers-reduced-motion: reduce)').matches
-        try {
-          this.scrollToKeyword(active, selectedNode, reduceMotion ? 'auto' : 'smooth')
-        } catch { /* The bounded retries below settle the position. */ }
+        try { this.scrollToKeyword(active, selectedNode) } catch { /* The bounded checks below settle the position. */ }
         this.attachObserver(selectedNode)
         // Layout can keep growing for a couple of seconds when a large process
         // group or markdown table expands. Retry a bounded number of times;
@@ -929,7 +880,8 @@ window.__ModuleLoader__.load({
         const cancelSettle = () => { cleanupSettle() }
         active.cancelSettle = cancelSettle
         settleTimers = new Set()
-        for (const delay of reduceMotion ? [80, 240, 520, 900] : [120, 320, 650, 1050, 1550, 2200]) {
+        let stableChecks = 0
+        for (const delay of [120, 320, 650, 1050, 1550, 2200]) {
           const timer = setTimeout(() => {
             settleTimers?.delete(timer)
             active.revealTimers.delete(timer)
@@ -937,8 +889,13 @@ window.__ModuleLoader__.load({
               cleanupSettle()
               return
             }
-            try { this.scrollToKeyword(active, selectedNode, 'auto') } catch { /* row remounting */ }
-            if (settleTimers !== null && settleTimers.size === 0) cleanupSettle()
+            try {
+              // A centered keyword needs only two consecutive confirmations.
+              // This stops the common static case after ~320ms instead of
+              // reading layout and writing scrollTop six times.
+              stableChecks = this.scrollToKeyword(active, selectedNode) ? 0 : stableChecks + 1
+            } catch { stableChecks = 0 }
+            if (stableChecks >= 2 || (settleTimers !== null && settleTimers.size === 0)) cleanupSettle()
           }, delay)
           settleTimers.add(timer)
           active.revealTimers.add(timer)
