@@ -1,5 +1,5 @@
 window.__ModuleLoader__.load({
-  id: 'dsh-session-search-enhanced',
+  id: '@wangdinguo/dsh-session-search-enhanced',
   factory(require) {
     const React = require('react')
     const h = React.createElement

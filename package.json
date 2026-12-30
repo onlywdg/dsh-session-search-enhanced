@@ -1,6 +1,6 @@
 {
-  "name": "dsh-session-search-enhanced",
-  "version": "1.0.0",
+  "name": "@wangdinguo/dsh-session-search-enhanced",
+  "version": "1.0.1",
   "description": "Enhanced session search: jump from a session search result directly to the matching message and highlight its keywords.",
   "license": "MIT",
   "author": "onlywdg",

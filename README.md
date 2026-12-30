@@ -1,4 +1,4 @@
-# 会话搜索增强（dsh-session-search-enhanced）
+# 会话搜索增强（@wangdinguo/dsh-session-search-enhanced）
 
 为 DeepSeek Harness（DSH）的会话搜索补上**消息级跳转与关键词高亮**。
 
@@ -47,7 +47,9 @@ DSH 自带的全文搜索能搜到命中片段，但点击结果只会打开会�
 
 ### 从 npm 安装
 
-在 DSH 中打开 **插件 → 添加插件**，输入包名 `dsh-session-search-enhanced`，选择安装并启用；已有会话中如支持热更新会即时生效，否则重启 DSH 后生效。
+在 DSH 中打开 **插件 → 添加插件**，输入包名 `@wangdinguo/dsh-session-search-enhanced`，选择安装并启用；已有会话中如支持热更新会即时生效，否则重启 DSH 后生效。
+
+原无作用域包 `dsh-session-search-enhanced` 已废弃，请改用带 `@wangdinguo` 作用域的包名。
 
 当前工作区的开发版本已通过本地链接安装到 `desktop` profile。本地开发时也可以选择本目录，或在支持 `plugin_manager` 的环境把本目录作为本地包安装。
 
