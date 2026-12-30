@@ -6,6 +6,7 @@ window.__ModuleLoader__.load({
     const NS = 'sessionSearchEnhanced'
     const HIGHLIGHT_NAME = 'session-search-enhanced-match'
     const MAX_HIGHLIGHT_RANGES = 120
+    const MAX_RANGE_CACHE = 24
     const INSTANCE_CLEANUP = Symbol.for('dsh.session-search-enhanced.cleanup')
 
     const zh = {
@@ -22,6 +23,12 @@ window.__ModuleLoader__.load({
       'next': '下一处',
       'dismiss': '清除定位并关闭高亮',
       'statusTitle': '搜索关键词定位',
+      'findLabel': '在会话中搜索',
+      'findPlaceholder': '搜索本会话的提问和回答',
+      'findShortcut': '在会话中搜索（Ctrl+Shift+F）',
+      'findNoMatch': '无匹配',
+      'findError': '搜索失败',
+      'findUnavailable': '不可用',
     }
 
     const en = {
@@ -38,6 +45,12 @@ window.__ModuleLoader__.load({
       'next': 'Next match',
       'dismiss': 'Clear highlight and close',
       'statusTitle': 'Search keyword location',
+      'findLabel': 'Search this chat',
+      'findPlaceholder': 'Search questions and answers',
+      'findShortcut': 'Search this chat (Ctrl+Shift+F)',
+      'findNoMatch': 'No matches',
+      'findError': 'Search failed',
+      'findUnavailable': 'Unavailable',
     }
 
     const CSS_TEXT = `
@@ -76,6 +89,46 @@ window.__ModuleLoader__.load({
 }
 .dsh-sse-chip[data-phase="located"] {
   border-color: color-mix(in srgb, var(--dsw-alias-state-warn-primary) 46%, var(--dsw-alias-border-l2));
+}
+.dsh-sse-chip.dsh-sse-finder {
+  max-width: min(360px, 48vw);
+  gap: 3px;
+  padding: 0 5px 0 8px;
+}
+.dsh-sse-finder:focus-within {
+  border-color: var(--dsw-alias-brand-primary);
+}
+.dsh-sse-input {
+  flex: 1 1 auto;
+  width: clamp(92px, 15vw, 190px);
+  min-width: 72px;
+  height: 24px;
+  box-sizing: border-box;
+  padding: 0 2px;
+  border: 0;
+  outline: 0;
+  background: transparent;
+  color: var(--dsw-alias-label-primary);
+  font: inherit;
+  font-size: 12px;
+  line-height: 22px;
+  pointer-events: auto;
+  user-select: text;
+  -webkit-app-region: no-drag;
+  app-region: no-drag;
+}
+.dsh-sse-input::placeholder {
+  color: var(--dsw-alias-label-tertiary, var(--dsw-alias-label-secondary));
+  opacity: 1;
+}
+.dsh-sse-find-count {
+  flex: none;
+  min-width: 24px;
+  padding-inline: 2px;
+  text-align: center;
+  font-size: 11px;
+  font-variant-numeric: tabular-nums;
+  color: var(--dsw-alias-label-secondary);
 }
 .dsh-sse-mark {
   flex: none;
@@ -228,7 +281,86 @@ window.__ModuleLoader__.load({
 
     const StatusChip = React.memo(function StatusChip({ t }) {
       const state = React.useSyncExternalStore(ui.subscribe, ui.snapshot, ui.snapshot)
+      const inputRef = React.useRef(null)
+      React.useEffect(() => {
+        if (!state.findOpen) return
+        const input = inputRef.current
+        if (input) {
+          input.focus({ preventScroll: true })
+          if (typeof input.select === 'function') input.select()
+        }
+      }, [state.findOpen, state.findTick])
       const style = h('style', { key: 'style' }, CSS_TEXT)
+      if (state.findOpen) {
+        const count = (() => {
+          if (!state.findQuery?.trim()) return ''
+          switch (state.phase) {
+            case 'locating': return '…'
+            case 'located': return `${state.index + 1}/${state.total}`
+            case 'notFound': return t('findNoMatch')
+            case 'error': return t('findError')
+            case 'unavailable': return t('findUnavailable')
+            default: return ''
+          }
+        })()
+        const noNav = state.phase !== 'located' || !(state.total > 1)
+        return h(React.Fragment, null, style, h('div', {
+          className: 'dsh-sse-chip dsh-sse-finder', 'data-phase': state.phase,
+          'data-session-search-enhanced-finder': '', role: 'search', 'aria-label': t('findLabel'),
+        },
+        h(SearchMark, { key: 'mark' }),
+        h('input', {
+          key: 'input', ref: inputRef, type: 'text', className: 'dsh-sse-input',
+          'data-dsh-sse-find-input': '', value: state.findQuery ?? '',
+          placeholder: t('findPlaceholder'), 'aria-label': t('findLabel'), title: t('findShortcut'),
+          spellCheck: false, autoComplete: 'off', autoCorrect: 'off', autoCapitalize: 'off',
+          onChange: (event) => { ui.controller.setFindQuery(event.target.value) },
+          onKeyDown: (event) => {
+            if (event.nativeEvent?.isComposing) return
+            if (event.key === 'Escape') {
+              event.preventDefault()
+              event.stopPropagation()
+              ui.controller.closeFinder()
+              return
+            }
+            if (event.key === 'ArrowDown' || event.key === 'ArrowUp') {
+              event.preventDefault()
+              const current = ui.snapshot()
+              if (current.phase === 'located' && current.total > 1) {
+                ui.controller.step(event.key === 'ArrowDown' ? 1 : -1)
+              }
+              return
+            }
+            if (event.key !== 'Enter') return
+            event.preventDefault()
+            const current = ui.snapshot()
+            if (event.shiftKey) {
+              if (current.phase === 'located' && current.total > 1) ui.controller.step(-1)
+            } else if (current.phase === 'located' && current.total > 1) ui.controller.step(1)
+            else if (current.phase === 'error') ui.controller.retry()
+          },
+        }),
+        h('span', {
+          key: 'count', className: 'dsh-sse-find-count', role: 'status',
+          'aria-live': 'polite', 'aria-atomic': true, 'data-dsh-sse-find-count': '',
+        }, count),
+        h('span', { key: 'actions', className: 'dsh-sse-actions' },
+          h('button', {
+            type: 'button', className: 'dsh-sse-button', 'data-dsh-sse-action': 'prev',
+            'aria-label': t('prev'), title: t('prev'), 'aria-disabled': noNav || undefined,
+            onClick: () => { ui.controller.step(-1) },
+          }, h(ArrowIcon, { direction: 'prev' })),
+          h('button', {
+            type: 'button', className: 'dsh-sse-button', 'data-dsh-sse-action': 'next',
+            'aria-label': t('next'), title: t('next'), 'aria-disabled': noNav || undefined,
+            onClick: () => { ui.controller.step(1) },
+          }, h(ArrowIcon, { direction: 'next' })),
+        ),
+        h('button', {
+          key: 'close', type: 'button', className: 'dsh-sse-button', 'data-dsh-sse-action': 'close',
+          'aria-label': t('dismiss'), title: t('dismiss'), onClick: () => { ui.controller.closeFinder() },
+        }, h(CloseIcon))))
+      }
       if (state.phase === 'idle') return style
       const label = (() => {
         switch (state.phase) {
@@ -405,6 +537,8 @@ window.__ModuleLoader__.load({
         this.refreshTimer = null
         this.revealTimers = new Set()
         this.pendingClickTimer = null
+        this.findTimer = null
+        this.rangeCache = new Map()
         this.disposed = false
         this.sessionsList = null
         this.sessionCurrent = null
@@ -428,6 +562,7 @@ window.__ModuleLoader__.load({
       dispose() {
         if (this.disposed) return
         this.disposed = true
+        this.cancelFindTimer()
         this.token += 1
         this.abort?.abort()
         this.abort = null
@@ -441,6 +576,7 @@ window.__ModuleLoader__.load({
         this.revealTimers.clear()
         if (this.pendingClickTimer !== null) clearTimeout(this.pendingClickTimer)
         this.pendingClickTimer = null
+        this.rangeCache.clear()
         this.store.set({ phase: 'idle' })
       }
 
@@ -478,17 +614,29 @@ window.__ModuleLoader__.load({
       handleListChange() {
         if (this.disposed) return
         const state = this.store.get()
-        const ownerSessionId = state.phase === 'idle' ? undefined : (this.active?.sessionId ?? state.sessionId)
+        const ownerSessionId = this.active?.sessionId ?? state.sessionId ?? (state.findOpen ? state.findSessionId : undefined)
         if (ownerSessionId === undefined) return
         const current = this.currentSessionId()
         if (current !== undefined && current !== ownerSessionId) this.clear()
       }
 
       handleKeyDown(event) {
-        if (this.disposed || event.key !== 'Escape' || this.store.get().phase === 'idle') return
+        if (this.disposed) return
+        const key = typeof event.key === 'string' ? event.key.toLowerCase() : ''
+        if (key === 'f' && event.shiftKey && (event.ctrlKey || event.metaKey) && !event.altKey) {
+          if (this.currentSessionId() === undefined) return
+          event.preventDefault()
+          if (typeof event.stopImmediatePropagation === 'function') event.stopImmediatePropagation()
+          else event.stopPropagation()
+          this.openFinder()
+          return
+        }
+        const state = this.store.get()
+        if (event.key !== 'Escape' || (state.phase === 'idle' && !state.findOpen)) return
         const target = event.target
-        if (target instanceof Element && target.closest('input, textarea, [contenteditable="true"], [contenteditable=""]')) return
-        this.clear()
+        const editing = target instanceof Element && target.closest('input, textarea, [contenteditable="true"], [contenteditable=""]')
+        if (state.findOpen) this.closeFinder()
+        else if (!editing) this.clear()
       }
 
       handleClick(event) {
@@ -528,23 +676,78 @@ window.__ModuleLoader__.load({
         }
         this.active?.cancelSettle?.()
         this.active = null
+        this.rangeCache.clear()
         this.clearHighlight()
       }
 
-      clear() {
+      cancelFindTimer() {
+        if (this.findTimer !== null) clearTimeout(this.findTimer)
+        this.findTimer = null
+      }
+
+      cancelActiveSearch() {
         this.token += 1
         this.abort?.abort()
         this.abort = null
         if (this.pendingClickTimer !== null) clearTimeout(this.pendingClickTimer)
         this.pendingClickTimer = null
         this.resetDom()
+      }
+
+      clear() {
+        this.cancelFindTimer()
+        this.cancelActiveSearch()
         this.store.set({ phase: 'idle' })
+      }
+
+      openFinder() {
+        if (this.disposed) return false
+        const sessionId = this.currentSessionId()
+        if (typeof sessionId !== 'string' || sessionId === '') return false
+        this.cancelFindTimer()
+        this.cancelActiveSearch()
+        const previous = this.store.get()
+        this.store.set({
+          phase: 'idle', findOpen: true, findQuery: '', findSessionId: sessionId,
+          findTick: (previous.findTick ?? 0) + 1,
+        })
+        return true
+      }
+
+      closeFinder() {
+        this.cancelFindTimer()
+        this.clear()
+      }
+
+      setFindQuery(raw) {
+        if (this.disposed) return
+        const state = this.store.get()
+        if (!state.findOpen || typeof state.findSessionId !== 'string') return
+        const query = String(raw ?? '').replaceAll('\0', '').slice(0, 500)
+        this.cancelFindTimer()
+        this.cancelActiveSearch()
+        const trimmed = query.trim()
+        this.store.set({
+          phase: trimmed === '' ? 'idle' : 'locating',
+          findOpen: true, findQuery: query, findSessionId: state.findSessionId, findTick: state.findTick,
+          sessionId: state.findSessionId, query: trimmed, index: 0, total: 0, occurrences: 0,
+        })
+        if (trimmed === '') return
+        const token = this.token
+        this.findTimer = setTimeout(() => {
+          this.findTimer = null
+          if (token !== this.token || this.disposed) return
+          void this.locateQuery(state.findSessionId, trimmed, true)
+        }, 160)
       }
 
       retry() {
         const state = this.store.get()
         if (!state.sessionId || !state.query) return
-        void this.jump(state.sessionId, state.query)
+        if (state.findOpen) {
+          this.cancelActiveSearch()
+          void this.locateQuery(state.sessionId, state.query, true)
+        } else void this.jump(state.sessionId, state.query)
       }
 
       async step(direction) {
@@ -558,7 +761,7 @@ window.__ModuleLoader__.load({
         } catch {
           if (token !== this.token) return
           this.resetDom()
-          this.store.set({ phase: 'error', sessionId: active.sessionId, query: active.query })
+          this.store.set({ ...this.store.get(), phase: 'error', sessionId: active.sessionId, query: active.query })
         }
       }
 
@@ -577,11 +780,21 @@ window.__ModuleLoader__.load({
       }
 
       async jump(sessionId, query) {
-        this.clear()
+        this.cancelFindTimer()
+        this.cancelActiveSearch()
+        await this.locateQuery(sessionId, query, false)
+      }
+
+      async locateQuery(sessionId, query, finder) {
         const token = this.token
         const controller = new AbortController()
         this.abort = controller
-        this.store.set({ phase: 'locating', sessionId, query })
+        const current = this.store.get()
+        const base = {
+          ...current, phase: 'locating', sessionId, query, index: 0, total: 0, occurrences: 0,
+          ...(finder ? {} : { findOpen: false, findQuery: '', findSessionId: undefined }),
+        }
+        this.store.set(base)
 
         try {
           const response = await this.callLocate(sessionId, query, controller.signal)
@@ -590,15 +803,20 @@ window.__ModuleLoader__.load({
           const matches = Array.isArray(response.matches) ? response.matches : []
           const navigable = matches.filter(match => SEARCHABLE_FIELDS.has(match.field) && typeof match.seq === 'number')
           if (navigable.length === 0) {
+            const keep = this.store.get()
             if (response.status === 'unavailable') {
-              this.store.set({ phase: 'unavailable', sessionId, query })
+              this.store.set({ ...keep, phase: 'unavailable', sessionId, query })
             } else if (response.status === 'failed' || response.status === 'invalid') {
-              this.store.set({ phase: 'error', sessionId, query })
+              this.store.set({ ...keep, phase: 'error', sessionId, query })
             } else {
-              this.store.set({ phase: 'notFound', sessionId, query })
+              this.store.set({ ...keep, phase: 'notFound', sessionId, query })
             }
             return
           }
+          // Newest match first: "next" walks backwards through history, so
+          // consecutive clicks extend the loaded window incrementally instead
+          // of jumping randomly between far-apart ranked hits.
+          navigable.sort((left, right) => right.seq - left.seq || left.field.localeCompare(right.field))
           const active = { token, sessionId, query, terms: queryTerms(query), matches: navigable, revealTimers: new Set() }
           this.active = active
           // Start from the exact message behind the sidebar excerpt. Ranking
@@ -606,7 +824,7 @@ window.__ModuleLoader__.load({
           // chosen by DSH, especially when a title also matches.
           const representative = response.representative
           let initialIndex = 0
-          if (representative && typeof representative.seq === 'number') {
+          if (!finder && representative && typeof representative.seq === 'number') {
             const matchedIndex = navigable.findIndex(match =>
               match.seq === representative.seq && match.field === representative.field)
             if (matchedIndex >= 0) initialIndex = matchedIndex
@@ -615,7 +833,7 @@ window.__ModuleLoader__.load({
         } catch (error) {
           if (token !== this.token || controller.signal.aborted) return
           this.resetDom()
-          this.store.set({ phase: 'error', sessionId, query })
+          this.store.set({ ...this.store.get(), phase: 'error', sessionId, query })
         }
       }
 
@@ -736,6 +954,7 @@ window.__ModuleLoader__.load({
         if (!active.node.isConnected) {
           this.observer?.disconnect()
           this.observer = null
+          this.rangeCache.delete(active.cacheKey)
           this.clearHighlight()
           return
         }
@@ -744,6 +963,7 @@ window.__ModuleLoader__.load({
         if (ranges.length > 0 && typeof Highlight !== 'undefined' && CSS?.highlights) {
           CSS.highlights.set(HIGHLIGHT_NAME, new Highlight(...ranges))
           active.ranges = ranges
+          this.rangeCache.set(active.cacheKey, { node: active.node, ranges })
         } else this.clearHighlight()
       }
 
@@ -803,7 +1023,7 @@ window.__ModuleLoader__.load({
         if (token !== this.token) return
         const match = active.matches[index]
         this.store.set({
-          phase: 'locating', sessionId: active.sessionId, query: active.query,
+          ...this.store.get(), phase: 'locating', sessionId: active.sessionId, query: active.query,
           index: active.index ?? index, total: active.matches.length,
         })
 
@@ -818,26 +1038,47 @@ window.__ModuleLoader__.load({
         // Without a key, keep only nodes that contain the text, then make the closest match the target.
         if (!key) candidates = candidates.filter(node => active.terms.every(term => (node.textContent ?? '').toLocaleLowerCase().includes(term.toLocaleLowerCase())))
 
+        const cacheKey = `${match.seq}:${match.field}`
+        const cached = this.rangeCache.get(cacheKey)
         let selectedNode = null
         let selectedRanges = []
-        for (const candidate of candidates.slice(0, 6)) {
-          await this.revealAncestors(candidate, signal)
+        if (cached?.node?.isConnected
+          && (cached.ranges.length === 0 || cached.ranges[0].startContainer.isConnected)) {
+          await this.revealAncestors(cached.node, signal)
           if (token !== this.token) return
-          const ranges = rangesIn(candidate, active.terms)
-          if (ranges.length > selectedRanges.length && isShown(candidate)) {
-            selectedNode = candidate
-            selectedRanges = ranges
-            break
+          if (isShown(cached.node)) {
+            selectedNode = cached.node
+            selectedRanges = cached.ranges
           }
-          if (candidates.length === 1) {
-            selectedNode = candidate
-            selectedRanges = ranges
+        }
+        if (selectedNode === null) {
+          for (const candidate of candidates.slice(0, 6)) {
+            await this.revealAncestors(candidate, signal)
+            if (token !== this.token) return
+            const ranges = rangesIn(candidate, active.terms)
+            if (ranges.length > selectedRanges.length && isShown(candidate)) {
+              selectedNode = candidate
+              selectedRanges = ranges
+              break
+            }
+            if (candidates.length === 1) {
+              selectedNode = candidate
+              selectedRanges = ranges
+            }
+          }
+          if (selectedNode !== null) {
+            this.rangeCache.delete(cacheKey)
+            this.rangeCache.set(cacheKey, { node: selectedNode, ranges: selectedRanges })
+            if (this.rangeCache.size > MAX_RANGE_CACHE) {
+              const oldest = this.rangeCache.keys().next().value
+              if (oldest !== undefined) this.rangeCache.delete(oldest)
+            }
           }
         }
 
         if (token !== this.token) return
         if (!selectedNode) {
-          this.store.set({ phase: 'notFound', sessionId: active.sessionId, query: active.query })
+          this.store.set({ ...this.store.get(), phase: 'notFound', sessionId: active.sessionId, query: active.query })
           return
         }
 
@@ -850,8 +1091,9 @@ window.__ModuleLoader__.load({
         active.node = selectedNode
         active.ranges = ranges
         active.index = index
+        active.cacheKey = cacheKey
         this.store.set({
-          phase: 'located', sessionId: active.sessionId, query: active.query,
+          ...this.store.get(), phase: 'located', sessionId: active.sessionId, query: active.query,
           index, total: active.matches.length, occurrences: ranges.length,
         })
 

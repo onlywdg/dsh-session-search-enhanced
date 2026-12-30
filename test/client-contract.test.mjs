@@ -12,9 +12,11 @@ await import(`../client.js?test=${Date.now()}`)
 const client = moduleDefinition.factory(() => ({
   createElement() {},
 	cloneElement() {},
-	Fragment: Symbol('Fragment'),
-	memo(component) { return component },
-	useSyncExternalStore() {},
+  Fragment: Symbol('Fragment'),
+  memo(component) { return component },
+  useEffect() {},
+  useRef(value) { return { current: value } },
+  useSyncExternalStore() {},
 }))
 
 function cssText() {
@@ -120,4 +122,62 @@ test('hot replacement retires a previous generation and snapshot reads do not to
   assert.match(source, /this\.sessionsList = this\.ctx\.sessions\?\.list \?\? null/)
   assert.match(source, /const id = this\.sessionCurrent\?\.getSnapshot\?\.\(\)\?\.value\?\.key/)
   assert.ok(source.indexOf('if (this.disposed) return') > 0)
+})
+
+test('Ctrl+Shift+F opens a focused in-session search for Q&A with Enter/Esc keyboard handling', () => {
+  assert.match(source, /key === 'f' && event\.shiftKey && \(event\.ctrlKey \|\| event\.metaKey\) && !event\.altKey/)
+  assert.match(source, /this\.openFinder\(\)/)
+  assert.match(source, /'data-session-search-enhanced-finder': '', role: 'search'/)
+  assert.match(source, /'data-dsh-sse-find-input': ''/)
+  assert.match(source, /placeholder: t\('findPlaceholder'\)/)
+  assert.match(source, /input\.focus\(\{ preventScroll: true \}\)/)
+  assert.match(source, /if \(event\.shiftKey\) \{\s+if \(current\.phase === 'located' && current\.total > 1\) ui\.controller\.step\(-1\)/)
+  assert.match(source, /else if \(current\.phase === 'error'\) ui\.controller\.retry\(\)/)
+  assert.match(source, /if \(event\.key === 'ArrowDown' \|\| event\.key === 'ArrowUp'\)/)
+  assert.match(source, /ui\.controller\.closeFinder\(\)/)
+  assert.match(source, /'findPlaceholder': '搜索本会话的提问和回答'/)
+  assert.match(source, /'findShortcut': '在会话中搜索（Ctrl\+Shift\+F）'/)
+})
+
+test('in-session search opens on the current session, debounces input, and closes cleanly', async () => {
+  const controller = new client.__test.SessionSearchEnhancedController({})
+  controller.sessionCurrent = { getSnapshot: () => ({ value: { key: 'session-current' } }) }
+  const event = {
+    key: 'F', ctrlKey: true, shiftKey: true, metaKey: false, altKey: false,
+    prevented: false, stopped: false,
+    preventDefault() { this.prevented = true },
+    stopImmediatePropagation() { this.stopped = true },
+  }
+  controller.handleKeyDown(event)
+  assert.equal(event.prevented, true)
+  assert.equal(event.stopped, true)
+  assert.deepEqual(controller.store.get(), {
+    phase: 'idle', findOpen: true, findQuery: '', findSessionId: 'session-current', findTick: 1,
+  })
+
+  const calls = []
+  controller.locateQuery = async (sessionId, query, finder) => { calls.push({ sessionId, query, finder }) }
+  controller.setFindQuery('  定位条  ')
+  assert.equal(controller.store.get().findOpen, true)
+  assert.equal(controller.store.get().findQuery, '  定位条  ')
+  assert.equal(controller.store.get().phase, 'locating')
+  assert.equal(calls.length, 0, 'typing is debounced')
+  await new Promise(resolve => setTimeout(resolve, 210))
+  assert.deepEqual(calls, [{ sessionId: 'session-current', query: '定位条', finder: true }])
+
+  controller.setFindQuery('   ')
+  assert.equal(controller.store.get().phase, 'idle')
+  assert.equal(controller.store.get().findOpen, true)
+  controller.closeFinder()
+  assert.deepEqual(controller.store.get(), { phase: 'idle' })
+})
+
+test('visited matches reuse cached DOM ranges and cache size stays bounded', () => {
+  assert.match(source, /const MAX_RANGE_CACHE = 24/)
+  assert.match(source, /const cacheKey = `\$\{match\.seq\}:\$\{match\.field\}`/)
+  assert.match(source, /const cached = this\.rangeCache\.get\(cacheKey\)/)
+  assert.match(source, /cached\.ranges\[0\]\.startContainer\.isConnected/)
+  assert.match(source, /active\.cacheKey = cacheKey/)
+  assert.match(source, /this\.rangeCache\.size > MAX_RANGE_CACHE/)
+  assert.match(source, /this\.rangeCache\.clear\(\)/)
 })
