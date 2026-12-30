@@ -47,6 +47,13 @@ window.__ModuleLoader__.load({
   text-underline-offset: 0.14em;
 }
 .dsh-sse-chip {
+  /* The pill sits over DSH's draggable conversation header. Electron app
+     regions are geometric, so overlay stacking alone does not make its
+     controls clickable: every interactive part must explicitly opt out of the
+     window drag region and inherit an active pointer target. */
+  pointer-events: auto;
+  -webkit-app-region: no-drag;
+  app-region: no-drag;
   position: fixed;
   top: 54px;
   left: 50%;
@@ -111,6 +118,9 @@ window.__ModuleLoader__.load({
   flex: none;
 }
 .dsh-sse-button {
+  pointer-events: auto;
+  -webkit-app-region: no-drag;
+  app-region: no-drag;
   flex: none;
   display: inline-flex;
   align-items: center;
@@ -260,6 +270,7 @@ window.__ModuleLoader__.load({
       if (state.phase === 'error') {
         actions.push(h('button', {
           key: 'retry', type: 'button', className: 'dsh-sse-button', 'data-text': '', title: t('retry'),
+          'aria-label': t('retry'),
           onClick: () => { ui.controller.retry() },
         }, t('retry')))
       }
