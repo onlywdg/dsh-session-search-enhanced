@@ -4,6 +4,18 @@ import test from 'node:test'
 
 const source = await readFile(new URL('../client.js', import.meta.url), 'utf8')
 
+let moduleDefinition
+globalThis.window = {
+  __ModuleLoader__: { load(definition) { moduleDefinition = definition } },
+}
+await import(`../client.js?test=${Date.now()}`)
+const client = moduleDefinition.factory(() => ({
+  createElement() {},
+  cloneElement() {},
+  Fragment: Symbol('Fragment'),
+  useSyncExternalStore() {},
+}))
+
 function cssText() {
   const match = source.match(/const CSS_TEXT = `([\s\S]*?)`\n\n    const ui =/)
   assert.ok(match, 'client stylesheet template is present')
@@ -47,4 +59,54 @@ test('highlight refresh is scoped to the located message with bounded work', () 
   assert.doesNotMatch(source, /this\.observer\.observe\(root/)
   assert.doesNotMatch(source, /attributeFilter:/)
   assert.match(source, /if \(!active\.node\.isConnected\) \{\s+this\.observer\?\.disconnect\(\)/)
+})
+
+test('clear always returns to idle and disposes active work', () => {
+  const controller = new client.__test.SessionSearchEnhancedController({})
+  controller.store.set({ phase: 'located', sessionId: 's', query: 'q', index: 0, total: 2, occurrences: 1 })
+  let aborted = false
+  let cancelCalls = 0
+  controller.abort = { abort() { aborted = true } }
+  controller.token = 4
+  controller.active = {
+    sessionId: 's',
+    revealTimers: new Set(),
+    cancelSettle() { cancelCalls += 1; active.cancelSettle = undefined },
+  }
+  const active = controller.active
+  controller.clear()
+  assert.deepEqual(controller.store.get(), { phase: 'idle' })
+  assert.equal(controller.token, 5)
+  assert.equal(aborted, true)
+  assert.equal(cancelCalls, 1)
+  assert.equal(controller.active, null)
+  assert.equal(controller.pendingClickTimer, null)
+})
+
+test('scroll settlement owns its timer before exposing cancellation', () => {
+  const start = source.indexOf('let settleTimers = null')
+  const block = source.slice(start, source.indexOf("window.addEventListener('keydown', cancelSettle, true)", start))
+  assert.ok(block.length > 0)
+  assert.match(block, /let settleTimers = null/)
+  assert.ok(block.indexOf('let settleTimers = null') < block.indexOf('active.cancelSettle = cancelSettle'))
+  assert.ok(block.indexOf('settleTimers = new Set()') < block.indexOf('active.revealTimers.add(timer)'))
+  assert.match(block, /clearTimeout\(timer\)/)
+  assert.doesNotMatch(block, /settleTimer =|let settleTimer =/)
+})
+
+test('positioning centers the keyword through nested scroll containers and retries layout growth', () => {
+  assert.match(source, /scrollToKeyword\(active, node, behavior\)/)
+  assert.match(source, /for \(const scroller of scrollers\)/)
+  assert.match(source, /element\.scrollHeight > element\.clientHeight \+ 4/)
+  assert.match(source, /scroller\.scrollTop \+ delta/)
+  assert.match(source, /\[120, 320, 650, 1050, 1550, 2200\]/)
+  assert.match(source, /const cancelSettle = \(\) => \{ cleanupSettle\(\) \}/)
+})
+
+test('hot replacement retires a previous generation and snapshot reads do not touch retired contexts', () => {
+  assert.match(source, /Symbol\.for\('dsh\.session-search-enhanced\.cleanup'\)/)
+  assert.match(source, /window\[INSTANCE_CLEANUP\]\?\.\(\)/)
+  assert.match(source, /this\.sessionsList = this\.ctx\.sessions\?\.list \?\? null/)
+  assert.match(source, /const id = this\.sessionCurrent\?\.getSnapshot\?\.\(\)\?\.value\?\.key/)
+  assert.ok(source.indexOf('if (this.disposed) return') > 0)
 })

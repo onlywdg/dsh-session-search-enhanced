@@ -46,6 +46,27 @@ export class SessionSearchEnhancedService {
   }
 
   /**
+   * Read the representative hit the sidebar would show for this session.
+   * The controller's wire projection omits `seq`, so this Host-side stream is
+   * the only way to preserve the exact excerpt-to-event choice made by DSH.
+   */
+  async representative(search, input, signal) {
+    if (typeof search.stream !== 'function') return null
+    const frames = search.stream({
+      query: input.query,
+      includeSessionIds: [input.sessionId],
+      origins: [null, 'rewind'],
+      limit: 1,
+    }, { signal, preferContentExcerpt: true })
+    for await (const frame of frames) {
+      if (frame.type === 'done') return null
+      const hit = frame.items.find(item => item.sessionId === input.sessionId)
+      if (hit !== undefined) return publicMatch(hit.match)
+    }
+    return null
+  }
+
+  /**
    * Resolve ranked message locations inside one session for a search result.
    * @param request - `{ sessionId, query }` from the plugin's Client half.
    * @param signal - cancellation owned by the Remote carrier.
@@ -71,9 +92,23 @@ export class SessionSearchEnhancedService {
         { sessionId: input.sessionId, query: input.query, limit },
         { signal },
       )
+      let representative = null
+      try {
+        representative = await this.representative(search, input, signal)
+      } catch (error) {
+        if (signal?.aborted === true) throw error
+        // The per-session list is still usable if only the representative lookup fails.
+      }
+      const matches = result.items.map(publicMatch)
+      if (representative !== null && typeof representative.seq === 'number'
+        && !matches.some(match => match.seq === representative.seq && match.field === representative.field)) {
+        matches.unshift(representative)
+        if (matches.length > limit) matches.length = limit
+      }
       return {
         status: 'ok',
-        matches: result.items.map(publicMatch),
+        representative,
+        matches,
         hasMore: result.hasMore,
         complete: result.complete,
       }

@@ -6,6 +6,7 @@ window.__ModuleLoader__.load({
     const NS = 'sessionSearchEnhanced'
     const HIGHLIGHT_NAME = 'session-search-enhanced-match'
     const MAX_HIGHLIGHT_RANGES = 400
+    const INSTANCE_CLEANUP = Symbol.for('dsh.session-search-enhanced.cleanup')
 
     const zh = {
       'locating': '正在定位…',
@@ -406,18 +407,29 @@ window.__ModuleLoader__.load({
         this.refreshTimer = null
         this.revealTimers = new Set()
         this.pendingClickTimer = null
+        this.disposed = false
+        this.sessionsList = null
+        this.sessionCurrent = null
         this.handleClick = this.handleClick.bind(this)
         this.handleKeyDown = this.handleKeyDown.bind(this)
         this.handleListChange = this.handleListChange.bind(this)
       }
 
       install() {
+        this.disposed = false
+        // Cache stable snapshot sources while the Cordis context is active.
+        // A hot-replaced generation must not touch its retired context from
+        // late subscription callbacks.
+        this.sessionsList = this.ctx.sessions?.list ?? null
+        try { this.sessionCurrent = this.ctx.uiSession?.adapter?.current ?? null } catch { /* optional */ }
         document.addEventListener('click', this.handleClick, true)
         window.addEventListener('keydown', this.handleKeyDown, true)
         this.unsubscribeList = this.ctx.sessions.list.subscribe(this.handleListChange)
       }
 
       dispose() {
+        if (this.disposed) return
+        this.disposed = true
         this.token += 1
         this.abort?.abort()
         this.abort = null
@@ -455,16 +467,18 @@ window.__ModuleLoader__.load({
 
       currentSessionId() {
         try {
-          const source = this.ctx.uiSession?.adapter?.current
-          const id = source?.getSnapshot?.()?.value?.key
+          const id = this.sessionCurrent?.getSnapshot?.()?.value?.key
           if (typeof id === 'string' && id !== '') return id
         } catch { /* Fall back to the Session list below. */ }
-        const snapshot = this.ctx.sessions.list.getSnapshot()
-        const row = Object.values(snapshot.byId).find(candidate => (candidate.retainedBy?.mainView ?? 0) > 0)
-        return row?.id
+        try {
+          const snapshot = this.sessionsList?.getSnapshot?.()
+          const row = snapshot ? Object.values(snapshot.byId).find(candidate => (candidate.retainedBy?.mainView ?? 0) > 0) : undefined
+          return row?.id
+        } catch { return undefined }
       }
 
       handleListChange() {
+        if (this.disposed) return
         const state = this.store.get()
         const ownerSessionId = state.phase === 'idle' ? undefined : (this.active?.sessionId ?? state.sessionId)
         if (ownerSessionId === undefined) return
@@ -473,14 +487,14 @@ window.__ModuleLoader__.load({
       }
 
       handleKeyDown(event) {
-        if (event.key !== 'Escape' || this.store.get().phase === 'idle') return
+        if (this.disposed || event.key !== 'Escape' || this.store.get().phase === 'idle') return
         const target = event.target
         if (target instanceof Element && target.closest('input, textarea, [contenteditable="true"], [contenteditable=""]')) return
         this.clear()
       }
 
       handleClick(event) {
-        if (event.button !== 0 || event.ctrlKey || event.metaKey || event.altKey || event.shiftKey) return
+        if (this.disposed || event.button !== 0 || event.ctrlKey || event.metaKey || event.altKey || event.shiftKey) return
         const target = event.target instanceof Element ? event.target : null
         if (!target) return
         if (target.closest('button, a, [role="button"]')) return
@@ -591,7 +605,17 @@ window.__ModuleLoader__.load({
           }
           const active = { token, sessionId, query, terms: queryTerms(query), matches: navigable, revealTimers: new Set() }
           this.active = active
-          await this.showMatch(token, active, 0, controller.signal)
+          // Start from the exact message behind the sidebar excerpt. Ranking
+          // inside one session can differ from the cross-session "best hit"
+          // chosen by DSH, especially when a title also matches.
+          const representative = response.representative
+          let initialIndex = 0
+          if (representative && typeof representative.seq === 'number') {
+            const matchedIndex = navigable.findIndex(match =>
+              match.seq === representative.seq && match.field === representative.field)
+            if (matchedIndex >= 0) initialIndex = matchedIndex
+          }
+          await this.showMatch(token, active, initialIndex, controller.signal)
         } catch (error) {
           if (token !== this.token || controller.signal.aborted) return
           this.resetDom()
@@ -769,6 +793,47 @@ window.__ModuleLoader__.load({
         } else this.clearHighlight()
       }
 
+      /**
+       * Center the matched keyword inside every scrollable ancestor, including
+       * capped process bodies nested inside the transcript scrollport.
+       * `scrollIntoView` alone can target the nearest nested scroller and miss
+       * the outer transcript after late layout growth, which produced jumps
+       * that left the highlight below the fold.
+       */
+      scrollToKeyword(active, node, behavior) {
+        const range = (active.ranges ?? []).find(candidate => candidate.startContainer.isConnected
+          && candidate.getBoundingClientRect().height > 0)
+        const inline = range?.startContainer
+        const keywordElement = inline?.nodeType === Node.ELEMENT_NODE ? inline : inline?.parentElement
+        if (!range || !keywordElement) {
+          node.scrollIntoView({ block: 'center', inline: 'nearest', behavior: behavior === 'smooth' ? 'smooth' : 'auto' })
+          return
+        }
+        const scrollers = []
+        for (let element = keywordElement; element; element = element.parentElement) {
+          const style = getComputedStyle(element)
+          if (element.clientHeight > 0 && element.scrollHeight > element.clientHeight + 4
+            && /(auto|scroll|overlay)/.test(style.overflowY)) scrollers.push(element)
+        }
+        if (scrollers.length === 0) {
+          keywordElement.scrollIntoView({ block: 'center', inline: 'nearest', behavior: behavior === 'smooth' ? 'smooth' : 'auto' })
+          return
+        }
+        // Innermost first: moving a capped process body changes the range's
+        // viewport position before the outer transcript position is computed.
+        for (const scroller of scrollers) {
+          const rect = range.getBoundingClientRect()
+          if (!(rect.height > 0)) continue
+          const box = scroller.getBoundingClientRect()
+          const delta = (rect.top + rect.bottom) / 2 - (box.top + box.bottom) / 2
+          if (Math.abs(delta) <= 4) continue
+          const next = Math.max(0, Math.min(scroller.scrollHeight - scroller.clientHeight, scroller.scrollTop + delta))
+          if (Math.abs(next - scroller.scrollTop) <= 1) continue
+          if (behavior === 'smooth') scroller.scrollTo({ top: next, behavior: 'smooth' })
+          else scroller.scrollTop = next
+        }
+      }
+
       async showMatch(token, active, index, signal) {
         this.observer?.disconnect()
         this.observer = null
@@ -836,51 +901,62 @@ window.__ModuleLoader__.load({
           index, total: active.matches.length, occurrences: ranges.length,
         })
 
-        // Bring the first highlighted keyword itself into view. Fall back to the message root when the keyword is in an unusual container.
-        const inline = ranges[0]?.startContainer
-        const keywordElement = inline?.nodeType === Node.ELEMENT_NODE ? inline : inline?.parentElement
-        const scrollTarget = keywordElement && isShown(keywordElement) ? keywordElement : selectedNode
         const reduceMotion = typeof matchMedia === 'function' && matchMedia('(prefers-reduced-motion: reduce)').matches
         try {
-          scrollTarget.scrollIntoView({ block: 'center', inline: 'nearest', behavior: reduceMotion ? 'auto' : 'smooth' })
-        } catch {
-          scrollTarget.scrollIntoView({ block: 'center' })
-        }
+          this.scrollToKeyword(active, selectedNode, reduceMotion ? 'auto' : 'smooth')
+        } catch { /* The bounded retries below settle the position. */ }
         this.attachObserver(selectedNode)
-        const settle = () => {
-          active.revealTimers.delete(timer)
-          active.cancelSettle = undefined
-          cleanupSettle()
-          if (token !== this.token || !selectedNode.isConnected) return
-          const currentInline = active.ranges?.[0]?.startContainer
-          const currentKeyword = currentInline?.nodeType === Node.ELEMENT_NODE ? currentInline : currentInline?.parentElement
-          const currentTarget = currentKeyword && isShown(currentKeyword) ? currentKeyword : selectedNode
-          try { currentTarget.scrollIntoView({ block: 'center', inline: 'nearest', behavior: 'auto' }) } catch { /* remounting row */ }
-        }
-        const cancelSettle = () => {
-          clearTimeout(timer)
-          active.revealTimers.delete(timer)
-          active.cancelSettle = undefined
-          cleanupSettle()
-        }
+        // Layout can keep growing for a couple of seconds when a large process
+        // group or markdown table expands. Retry a bounded number of times;
+        // any reader gesture (wheel, touch, pointer, key) interrupts at once.
+        // The timer collection is allocated before callbacks can run.
+        let settleTimers = null
         const cleanupSettle = () => {
+          if (settleTimers !== null) {
+            for (const timer of settleTimers) {
+              clearTimeout(timer)
+              active.revealTimers.delete(timer)
+            }
+            settleTimers.clear()
+            settleTimers = null
+          }
+          active.cancelSettle = undefined
           window.removeEventListener('wheel', cancelSettle, true)
           window.removeEventListener('touchstart', cancelSettle, true)
           window.removeEventListener('pointerdown', cancelSettle, true)
           window.removeEventListener('keydown', cancelSettle, true)
         }
+        const cancelSettle = () => { cleanupSettle() }
         active.cancelSettle = cancelSettle
-        active.revealTimers.add(timer)
+        settleTimers = new Set()
+        for (const delay of reduceMotion ? [80, 240, 520, 900] : [120, 320, 650, 1050, 1550, 2200]) {
+          const timer = setTimeout(() => {
+            settleTimers?.delete(timer)
+            active.revealTimers.delete(timer)
+            if (token !== this.token || !selectedNode.isConnected) {
+              cleanupSettle()
+              return
+            }
+            try { this.scrollToKeyword(active, selectedNode, 'auto') } catch { /* row remounting */ }
+            if (settleTimers !== null && settleTimers.size === 0) cleanupSettle()
+          }, delay)
+          settleTimers.add(timer)
+          active.revealTimers.add(timer)
+        }
         window.addEventListener('wheel', cancelSettle, { capture: true, passive: true })
         window.addEventListener('touchstart', cancelSettle, { capture: true, passive: true })
         window.addEventListener('pointerdown', cancelSettle, true)
         window.addEventListener('keydown', cancelSettle, true)
-        const timer = setTimeout(settle, reduceMotion ? 60 : 340)
       }
     }
 
     function apply(ctx) {
       ctx.effect(() => ctx.locale.register(NS, { zh, en }), 'session-search-enhanced: dictionaries')
+      // DSH hot replacement can mount the next generation before a previous
+      // observer/listener bundle is fully retired. Idempotent disposal here
+      // guarantees at most one live controller and prevents stale contexts
+      // from spamming subscriber errors or retaining highlight work.
+      try { window[INSTANCE_CLEANUP]?.() } catch { /* old generation already gone */ }
       // A hot replacement can leave the document-global highlight registry
       // populated if the previous generation was evicted without running its
       // cleanup. Start every generation from a clean registry.
@@ -891,8 +967,18 @@ window.__ModuleLoader__.load({
       ui.controller = new SessionSearchEnhancedController(ctx)
       ui.controller.store = ui.store
       ctx.effect(() => {
+        let disposed = false
+        const dispose = () => {
+          if (disposed) return
+          disposed = true
+          ui.controller?.dispose()
+          try {
+            if (window[INSTANCE_CLEANUP] === dispose) delete window[INSTANCE_CLEANUP]
+          } catch { /* window retired */ }
+        }
+        window[INSTANCE_CLEANUP] = dispose
         ui.controller.install()
-        return () => { ui.controller.dispose() }
+        return dispose
       }, 'session-search-enhanced: click and selection listeners')
       // The session header already provides a native, non-overlapping control
       // row. Living in its flex flow keeps the actions hit-testable regardless
@@ -909,6 +995,7 @@ window.__ModuleLoader__.load({
     return {
       inject: ['slots', 'locale', 'sessions', 'uiSession', 'connection'],
       apply,
+      __test: { SessionSearchEnhancedController, createStore },
     }
   },
 })

@@ -45,6 +45,7 @@ test('resolves the clicked query to event-addressed matches through sessionSearc
   }])
   assert.deepEqual(result, {
     status: 'ok',
+    representative: null,
     matches: [
       { seq: 17, field: 'thinking', time: 100, snippet: '…alpha beta…', highlights: [{ start: 1, end: 6 }] },
       { seq: 23, field: 'response', time: 200, snippet: 'alpha', highlights: [{ start: 0, end: 5 }] },
@@ -52,6 +53,76 @@ test('resolves the clicked query to event-addressed matches through sessionSearc
     hasMore: true,
     complete: false,
   })
+})
+
+test('preserves the exact representative event chosen for the sidebar excerpt', async () => {
+  const streamCalls = []
+  const service = serviceWith({
+    capabilities: () => ({ enabled: true, maxLimit: 100 }),
+    searchSession: async () => ({
+      sessionId: 'session-a',
+      items: [
+        { seq: 17, time: 100, field: 'thinking', snippet: '…alpha beta…', highlights: [{ start: 1, end: 6 }] },
+        { seq: 23, time: 200, field: 'response', snippet: 'alpha', highlights: [{ start: 0, end: 5 }] },
+      ],
+      hasMore: false,
+      complete: true,
+    }),
+    async *stream(request, options) {
+      streamCalls.push({ request, options })
+      yield {
+        type: 'matches',
+        items: [{
+          sessionId: 'session-a',
+          match: { seq: 23, time: 200, field: 'response', snippet: 'alpha', highlights: [{ start: 0, end: 5 }] },
+        }],
+      }
+      yield { type: 'done', hasMore: false, complete: true }
+    },
+  })
+  const controller = new AbortController()
+  const result = await service.locate({ sessionId: 'session-a', query: 'alpha' }, controller.signal)
+  assert.deepEqual(streamCalls, [{
+    request: { query: 'alpha', includeSessionIds: ['session-a'], origins: [null, 'rewind'], limit: 1 },
+    options: { signal: controller.signal, preferContentExcerpt: true },
+  }])
+  assert.deepEqual(result.representative, {
+    seq: 23, field: 'response', time: 200, snippet: 'alpha', highlights: [{ start: 0, end: 5 }],
+  })
+  assert.deepEqual(result.matches.map(match => match.seq), [17, 23])
+})
+
+test('merges a representative hit that the bounded per-session list omitted', async () => {
+  const service = serviceWith({
+    capabilities: () => ({ enabled: true, maxLimit: 100 }),
+    searchSession: async () => ({
+      sessionId: 'session-a',
+      items: [{ seq: 17, time: 100, field: 'thinking', snippet: 'alpha beta', highlights: [] }],
+      hasMore: true,
+      complete: true,
+    }),
+    async *stream() {
+      yield { type: 'matches', items: [{ sessionId: 'session-a', match: { seq: 99, time: 300, field: 'response', snippet: 'alpha', highlights: [] } }] }
+    },
+  })
+  const result = await service.locate({ sessionId: 'session-a', query: 'alpha' })
+  assert.deepEqual(result.matches.map(match => match.seq), [99, 17])
+  assert.equal(result.representative.seq, 99)
+})
+
+test('keeps per-session matches when only the representative stream fails', async () => {
+  const service = serviceWith({
+    capabilities: () => ({ enabled: true, maxLimit: 100 }),
+    searchSession: async () => ({
+      sessionId: 's', items: [{ seq: 7, time: 1, field: 'prompt', snippet: 'alpha', highlights: [] }], hasMore: false, complete: true,
+    }),
+    // eslint-disable-next-line require-yield
+    async *stream() { throw new Error('representative unavailable') },
+  })
+  const result = await service.locate({ sessionId: 's', query: 'alpha' })
+  assert.equal(result.status, 'ok')
+  assert.equal(result.representative, null)
+  assert.deepEqual(result.matches.map(match => match.seq), [7])
 })
 
 test('caps the result window at the provider limit and project limit', async () => {
