@@ -1,0 +1,6 @@
+{
+  "meta": {
+    "title": "Enhanced session search",
+    "description": "Opens a session search result at the matching message, highlights the keywords there, and lets you move between multiple matches. Applies to message content; title or workspace-name hits keep the normal open behavior."
+  }
+}

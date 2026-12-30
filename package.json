@@ -1,0 +1,65 @@
+{
+  "name": "dsh-session-search-enhanced",
+  "version": "1.0.0",
+  "description": "Enhanced session search: jump from a session search result directly to the matching message and highlight its keywords.",
+  "license": "MIT",
+  "author": "onlywdg",
+  "homepage": "https://github.com/onlywdg/dsh-session-search-enhanced#readme",
+  "repository": {
+    "type": "git",
+    "url": "git+https://github.com/onlywdg/dsh-session-search-enhanced.git"
+  },
+  "bugs": {
+    "url": "https://github.com/onlywdg/dsh-session-search-enhanced/issues"
+  },
+  "keywords": [
+    "deepseek-harness",
+    "dsh",
+    "dsh-plugin",
+    "session-search",
+    "conversation-search",
+    "highlight"
+  ],
+  "publishConfig": {
+    "registry": "https://registry.npmjs.org/",
+    "access": "public"
+  },
+  "type": "module",
+  "engines": {
+    "dsh": "^0.4.0-rc.2"
+  },
+  "scripts": {
+    "test": "node --test test/*.test.mjs"
+  },
+  "exports": {
+    ".": "./index.js",
+    "./client": "./client.js",
+    "./locale/*.json": "./locale/*.json",
+    "./icon": "./icon.svg",
+    "./package.json": "./package.json"
+  },
+  "files": [
+    "index.js",
+    "client.js",
+    "cordis.patch.yml",
+    "locale/*.json",
+    "README.md",
+    "icon.svg",
+    "LICENSE"
+  ],
+  "dsh": {
+    "bundle": {
+      "patch": "./cordis.patch.yml"
+    },
+    "client": {
+      "platform": "web",
+      "immediately": true,
+      "inject": [
+        "@deepseek-ai/dsh-api-gateway",
+        "@deepseek-ai/dsh-client-ui-workspace",
+        "@deepseek-ai/dsh-client-ui-session",
+        "@deepseek-ai/dsh-client-ui-conversation"
+      ]
+    }
+  }
+}
