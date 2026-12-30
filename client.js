@@ -5,6 +5,7 @@ window.__ModuleLoader__.load({
     const h = React.createElement
     const NS = 'sessionSearchEnhanced'
     const HIGHLIGHT_NAME = 'session-search-enhanced-match'
+    const MAX_HIGHLIGHT_RANGES = 400
 
     const zh = {
       'locating': '正在定位…',
@@ -47,18 +48,14 @@ window.__ModuleLoader__.load({
   text-underline-offset: 0.14em;
 }
 .dsh-sse-chip {
-  /* The pill sits over DSH's draggable conversation header. Electron app
-     regions are geometric, so overlay stacking alone does not make its
-     controls clickable: every interactive part must explicitly opt out of the
-     window drag region and inherit an active pointer target. */
+  /* Render in the native session header utilities row: normal flow keeps the
+     controls above the transcript and out of fragile floating overlays. */
+  flex: 0 1 auto;
+  min-width: 0;
+  max-width: min(280px, 42vw);
   pointer-events: auto;
   -webkit-app-region: no-drag;
   app-region: no-drag;
-  position: fixed;
-  top: 54px;
-  left: 50%;
-  z-index: 40;
-  transform: translateX(-50%);
   display: inline-flex;
   align-items: center;
   gap: 5px;
@@ -89,6 +86,7 @@ window.__ModuleLoader__.load({
   color: var(--dsw-alias-state-warn-primary);
 }
 .dsh-sse-text {
+  min-width: 0;
   overflow: hidden;
   text-overflow: ellipsis;
   padding-block: 2px;
@@ -231,9 +229,6 @@ window.__ModuleLoader__.load({
       const state = React.useSyncExternalStore(ui.subscribe, ui.snapshot, ui.snapshot)
       const style = h('style', { key: 'style' }, CSS_TEXT)
       if (state.phase === 'idle') return style
-      const chipStyle = Number.isFinite(state.anchorCenter) && Number.isFinite(state.anchorWidth)
-        ? { left: `${state.anchorCenter}px`, maxWidth: `${Math.max(120, state.anchorWidth - 16)}px` }
-        : undefined
       const label = (() => {
         switch (state.phase) {
           case 'locating': return t('locating')
@@ -284,7 +279,7 @@ window.__ModuleLoader__.load({
       }, h(CloseIcon)))
       return h(React.Fragment, null, style, h('div', {
         className: 'dsh-sse-chip', 'data-phase': state.phase, 'data-session-search-enhanced-status': '',
-        role: 'group', 'aria-label': t('statusTitle'), style: chipStyle,
+        role: 'group', 'aria-label': t('statusTitle'),
       }, ...children.map(child => child.key === 'label'
         ? React.cloneElement(child, { role: 'status', 'aria-live': 'polite', 'aria-atomic': true })
         : child)))
@@ -377,7 +372,7 @@ window.__ModuleLoader__.load({
           const parent = node.parentElement
           if (!parent) return NodeFilter.FILTER_REJECT
           if (parent.closest('script, style, noscript, textarea, svg, [aria-hidden="true"]')) return NodeFilter.FILTER_REJECT
-          if (node.nodeValue === '' || !isShown(parent)) return NodeFilter.FILTER_REJECT
+          if (node.nodeValue === '') return NodeFilter.FILTER_REJECT
           return NodeFilter.FILTER_ACCEPT
         },
       })
@@ -392,6 +387,8 @@ window.__ModuleLoader__.load({
           range.setStart(node, match.index)
           range.setEnd(node, match.index + match[0].length)
           ranges.push(range)
+          // Bound work and style recalc for pathological matches in a huge message.
+          if (ranges.length >= MAX_HIGHLIGHT_RANGES) return ranges
         }
       }
       return ranges
@@ -412,13 +409,11 @@ window.__ModuleLoader__.load({
         this.handleClick = this.handleClick.bind(this)
         this.handleKeyDown = this.handleKeyDown.bind(this)
         this.handleListChange = this.handleListChange.bind(this)
-        this.handleResize = this.handleResize.bind(this)
       }
 
       install() {
         document.addEventListener('click', this.handleClick, true)
         window.addEventListener('keydown', this.handleKeyDown, true)
-        window.addEventListener('resize', this.handleResize, { passive: true })
         this.unsubscribeList = this.ctx.sessions.list.subscribe(this.handleListChange)
       }
 
@@ -432,7 +427,6 @@ window.__ModuleLoader__.load({
         this.unsubscribeList = undefined
         document.removeEventListener('click', this.handleClick, true)
         window.removeEventListener('keydown', this.handleKeyDown, true)
-        window.removeEventListener('resize', this.handleResize)
         for (const timer of this.revealTimers) clearTimeout(timer)
         this.revealTimers.clear()
         if (this.pendingClickTimer !== null) clearTimeout(this.pendingClickTimer)
@@ -443,8 +437,6 @@ window.__ModuleLoader__.load({
       disconnectDom() {
         this.observer?.disconnect()
         this.observer = null
-        this.geometryObserver?.disconnect()
-        this.geometryObserver = null
         if (this.refreshTimer !== null) clearTimeout(this.refreshTimer)
         this.refreshTimer = null
         if (this.active) {
@@ -478,15 +470,6 @@ window.__ModuleLoader__.load({
         if (ownerSessionId === undefined) return
         const current = this.currentSessionId()
         if (current !== undefined && current !== ownerSessionId) this.clear()
-      }
-
-      handleResize() {
-        const state = this.store.get()
-        if (state.phase !== 'located' || !this.active?.node?.isConnected) return
-        const geometry = this.geometryFor(this.active.node)
-        if (!Number.isFinite(geometry.anchorCenter)) return
-        if (state.anchorCenter === geometry.anchorCenter && state.anchorWidth === geometry.anchorWidth) return
-        this.store.set({ ...state, ...geometry })
       }
 
       handleKeyDown(event) {
@@ -526,8 +509,6 @@ window.__ModuleLoader__.load({
       resetDom() {
         this.observer?.disconnect()
         this.observer = null
-        this.geometryObserver?.disconnect()
-        this.geometryObserver = null
         if (this.refreshTimer !== null) clearTimeout(this.refreshTimer)
         this.refreshTimer = null
         if (this.active?.revealTimers) {
@@ -588,7 +569,7 @@ window.__ModuleLoader__.load({
         const token = this.token
         const controller = new AbortController()
         this.abort = controller
-        this.store.set(this.stateFor({ phase: 'locating', sessionId, query }))
+        this.store.set({ phase: 'locating', sessionId, query })
 
         try {
           const response = await this.callLocate(sessionId, query, controller.signal)
@@ -598,13 +579,13 @@ window.__ModuleLoader__.load({
           const navigable = matches.filter(match => match.field !== 'title' && typeof match.seq === 'number')
           if (navigable.length === 0) {
             if (matches.some(match => match.field === 'title')) {
-              this.store.set(this.stateFor({ phase: 'titleOnly', sessionId, query }))
+              this.store.set({ phase: 'titleOnly', sessionId, query })
             } else if (response.status === 'unavailable') {
-              this.store.set(this.stateFor({ phase: 'unavailable', sessionId, query }))
+              this.store.set({ phase: 'unavailable', sessionId, query })
             } else if (response.status === 'failed' || response.status === 'invalid') {
-              this.store.set(this.stateFor({ phase: 'error', sessionId, query }))
+              this.store.set({ phase: 'error', sessionId, query })
             } else {
-              this.store.set(this.stateFor({ phase: 'notFound', sessionId, query }))
+              this.store.set({ phase: 'notFound', sessionId, query })
             }
             return
           }
@@ -614,7 +595,7 @@ window.__ModuleLoader__.load({
         } catch (error) {
           if (token !== this.token || controller.signal.aborted) return
           this.resetDom()
-          this.store.set(this.stateFor({ phase: 'error', sessionId, query }))
+          this.store.set({ phase: 'error', sessionId, query })
         }
       }
 
@@ -672,58 +653,6 @@ window.__ModuleLoader__.load({
           return value
         }
         return nodes.sort((a, b) => score(b) - score(a))
-      }
-
-      outermostColumn(node) {
-        let column = node?.closest?.('[data-chat-flow]') ?? null
-        if (!column) return null
-        let outer = column.parentElement?.closest?.('[data-chat-flow]')
-        while (outer) {
-          column = outer
-          outer = column.parentElement?.closest?.('[data-chat-flow]')
-        }
-        return column
-      }
-
-      /** Center the status pill on the main conversation column, not the whole window (which may also hold a docked right panel). */
-      geometryFor(node) {
-        let column = this.outermostColumn(node)
-        if (!column) {
-          const columns = [...document.querySelectorAll('[data-chat-flow]')]
-            .filter(candidate => candidate.parentElement?.closest('[data-chat-flow]') === null
-              && !candidate.closest('[inert], [aria-hidden="true"], [data-slot="sidebar.right"]'))
-            .map(candidate => ({ candidate, rect: candidate.getBoundingClientRect() }))
-            .filter(({ rect }) => rect.width >= 120 && rect.height > 0)
-            .sort((a, b) => b.rect.width * b.rect.height - a.rect.width * a.rect.height)
-          column = columns[0]?.candidate
-        }
-        const rect = column?.getBoundingClientRect()
-        if (!rect || rect.width < 120) return {}
-        return { anchorCenter: Math.round(rect.left + rect.width / 2), anchorWidth: Math.round(rect.width) }
-      }
-
-      stateFor(state, node) {
-        return { ...state, ...this.geometryFor(node) }
-      }
-
-      observeGeometry(node) {
-        this.geometryObserver?.disconnect()
-        this.geometryObserver = null
-        const column = this.outermostColumn(node)
-        if (!column || typeof ResizeObserver !== 'function') return
-        this.geometryObserver = new ResizeObserver(() => {
-          const state = this.store.get()
-          if (state.phase !== 'located' || !this.active?.node?.isConnected) return
-          const geometry = this.geometryFor(this.active.node)
-          if (!Number.isFinite(geometry.anchorCenter)) return
-          if (state.anchorCenter === geometry.anchorCenter && state.anchorWidth === geometry.anchorWidth) return
-          this.store.set({ ...state, ...geometry })
-        })
-        // With a fixed-width reading column only its position may change when
-        // the window or a side panel resizes, so observe its container too.
-        for (const target of [column, column.parentElement, column.parentElement?.parentElement]) {
-          if (target) this.geometryObserver.observe(target)
-        }
       }
 
       async revealAncestors(node, signal) {
@@ -806,23 +735,34 @@ window.__ModuleLoader__.load({
         return rangesIn(node, terms)
       }
 
-      attachObserver(root) {
+      attachObserver(node) {
         this.observer?.disconnect()
+        this.observer = null
+        if (typeof MutationObserver !== 'function' || !node?.isConnected) return
+        // Observe only the located message, never the whole transcript. The
+        // previous subtree-wide observer fired for every streamed token and
+        // expiry update in the active conversation.
         this.observer = new MutationObserver(() => {
-          if (this.refreshTimer !== null) clearTimeout(this.refreshTimer)
+          if (this.refreshTimer !== null) return
           this.refreshTimer = setTimeout(() => {
             this.refreshTimer = null
             this.refreshHighlight()
-          }, 90)
+          }, 250)
         })
-        this.observer.observe(root, { childList: true, subtree: true, characterData: true, attributes: true, attributeFilter: ['hidden', 'data-group-expanded-mode', 'data-open', 'data-expanded'] })
+        this.observer.observe(node, { childList: true, subtree: true, characterData: true })
       }
 
       refreshHighlight() {
         const active = this.active
-        if (!active || !active.node || !active.node.isConnected) return
+        if (!active || !active.node) return
+        if (!active.node.isConnected) {
+          this.observer?.disconnect()
+          this.observer = null
+          this.clearHighlight()
+          return
+        }
         if (this.currentSessionId() !== active.sessionId) return
-        const ranges = active.node.isConnected ? rangesIn(active.node, active.terms) : []
+        const ranges = rangesIn(active.node, active.terms)
         if (ranges.length > 0 && typeof Highlight !== 'undefined' && CSS?.highlights) {
           CSS.highlights.set(HIGHLIGHT_NAME, new Highlight(...ranges))
           active.ranges = ranges
@@ -839,10 +779,10 @@ window.__ModuleLoader__.load({
         this.clearHighlight()
         if (token !== this.token) return
         const match = active.matches[index]
-        this.store.set(this.stateFor({
+        this.store.set({
           phase: 'locating', sessionId: active.sessionId, query: active.query,
           index: active.index ?? index, total: active.matches.length,
-        }))
+        })
 
         const binding = await this.waitForBinding(active.sessionId, signal)
         if (token !== this.token) return
@@ -876,7 +816,7 @@ window.__ModuleLoader__.load({
 
         if (token !== this.token) return
         if (!selectedNode) {
-          this.store.set(this.stateFor({ phase: 'notFound', sessionId: active.sessionId, query: active.query }))
+          this.store.set({ phase: 'notFound', sessionId: active.sessionId, query: active.query })
           return
         }
 
@@ -891,10 +831,10 @@ window.__ModuleLoader__.load({
         active.node = selectedNode
         active.ranges = ranges
         active.index = index
-        this.store.set(this.stateFor({
+        this.store.set({
           phase: 'located', sessionId: active.sessionId, query: active.query,
           index, total: active.matches.length, occurrences: ranges.length,
-        }, selectedNode))
+        })
 
         // Bring the first highlighted keyword itself into view. Fall back to the message root when the keyword is in an unusual container.
         const inline = ranges[0]?.startContainer
@@ -906,9 +846,7 @@ window.__ModuleLoader__.load({
         } catch {
           scrollTarget.scrollIntoView({ block: 'center' })
         }
-        const root = selectedNode.closest('[data-chat-motion]') ?? selectedNode.closest('[data-conversation-scroll]') ?? selectedNode.parentElement ?? document.body
-        this.attachObserver(root)
-        this.observeGeometry(selectedNode)
+        this.attachObserver(selectedNode)
         const settle = () => {
           active.revealTimers.delete(timer)
           active.cancelSettle = undefined
@@ -956,8 +894,11 @@ window.__ModuleLoader__.load({
         ui.controller.install()
         return () => { ui.controller.dispose() }
       }, 'session-search-enhanced: click and selection listeners')
-      ctx.slots.inject('shell.overlay', () => ctx.slots.register({
-        name: 'shell.overlay',
+      // The session header already provides a native, non-overlapping control
+      // row. Living in its flex flow keeps the actions hit-testable regardless
+      // of desktop window drag regions or frame overlay stacking.
+      ctx.slots.inject('conversation.session.header.utilities', () => ctx.slots.register({
+        name: 'conversation.session.header.utilities',
         id: 'session-search-enhanced-status',
         order: 3,
         label: '搜索关键词定位',
